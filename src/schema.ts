@@ -42,6 +42,7 @@ export interface HandoverItem {
   state: State;
   refs: string[];
   flags: string[];
+  related: string[];
   room: string | null;
   guest: string | null;
 }
