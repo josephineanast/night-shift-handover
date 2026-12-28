@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { GenerationError } from './app.js';
+import { DailyBudget, envInt } from './limits.js';
 import { log, type LogContext } from './log.js';
 import type { Segment } from './segments.js';
 
@@ -90,6 +91,7 @@ export interface ModelOptions {
   model?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  budget?: DailyBudget;
 }
 
 export function anthropicAnalyzer(opts: ModelOptions = {}): Analyzer {
@@ -97,8 +99,14 @@ export function anthropicAnalyzer(opts: ModelOptions = {}): Analyzer {
   const model = opts.model || process.env.ANTHROPIC_MODEL || 'claude-sonnet-5-6';
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const doFetch = opts.fetchImpl ?? fetch;
+  const budget = opts.budget ?? new DailyBudget(envInt('DAILY_MODEL_CALLS', 100));
 
-  async function once(segments: Segment[]): Promise<Analysis> {
+  async function once(segments: Segment[], ctx: LogContext): Promise<Analysis> {
+    if (!budget.take()) {
+      const err = new GenerationError('daily_model_limit', 429);
+      (err as any).fatal = true;
+      throw err;
+    }
     let res: Response;
     let body: any;
     try {
@@ -124,6 +132,9 @@ export function anthropicAnalyzer(opts: ModelOptions = {}): Analyzer {
       (err as any).fatal = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
       throw err;
     }
+    log('info', 'model_usage', {
+      ...ctx, model, inputTokens: body?.usage?.input_tokens, outputTokens: body?.usage?.output_tokens,
+    });
     if (body?.stop_reason !== 'end_turn') throw new GenerationError(`model_stopped_${body?.stop_reason ?? 'unknown'}`);
     const text = [...(body.content ?? [])].reverse().find((b: any) => b.type === 'text')?.text;
     let raw: unknown;
@@ -136,7 +147,7 @@ export function anthropicAnalyzer(opts: ModelOptions = {}): Analyzer {
     for (let attempt = 1; ; attempt++) {
       const started = Date.now();
       try {
-        const result = await once(segments);
+        const result = await once(segments, ctx);
         log('info', 'model_completed', { ...ctx, model, attempt, ms: Date.now() - started });
         return result;
       } catch (err: any) {

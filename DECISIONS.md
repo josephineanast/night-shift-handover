@@ -9,7 +9,7 @@
 ## What I skipped
 - **Database:** each request carries the full history, so the service recomputes the handover and stays stateless.
 - **React and styling:** the brief accepts plain HTML/JS, and time went to grounding and tests.
-- **Auth and rate limiting:** only request size limits. A production deployment would need both, since each call costs a model request.
+- **Auth:** the endpoint is public. Spend is bounded by a per-IP rate limit (10 requests/minute), a daily cap of 100 model calls including retries, and a 1 MB request cap. Both counters live in memory, so they reset when the service restarts.
 - **Translations:** the model may only return IDs and enum fields, so non-English entries are shown in their original language.
 - **Routine older resolved items:** `resolved_earlier` threads are omitted unless flagged. They still appear as sources when another item refers to them.
 
@@ -47,7 +47,7 @@ _TODO_
 - Record real model outputs for several hotels and build a regression set.
 - Add translations shown beside the original text, checked against source numbers and names.
 - Cache results by input hash for consistency and cost.
-- Add authentication and rate limiting.
+- Add authentication and persist the usage counters.
 - Improve cross-language linking and split multi-issue paragraphs.
 
 ## One thing that surprised me

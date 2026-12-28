@@ -1,4 +1,5 @@
-import express, { type ErrorRequestHandler } from 'express';
+import express, { type ErrorRequestHandler, type RequestHandler } from 'express';
+import { envInt, RateLimiter } from './limits.js';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -15,9 +16,16 @@ export type Generator = (req: HandoverRequest, ctx: Record<string, unknown>) => 
 
 const root = (p: string) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 
-export function createApp(generate: Generator) {
+export interface AppOptions {
+  rateLimit?: { max: number; windowMs: number };
+}
+
+export function createApp(generate: Generator, opts: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+  const limit = opts.rateLimit ?? { max: envInt('RATE_LIMIT_PER_MINUTE', 10), windowMs: 60_000 };
+  const limiter = new RateLimiter(limit.max, limit.windowMs);
   app.use((_req, res, next) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'");
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -36,7 +44,15 @@ export function createApp(generate: Generator) {
     });
   });
 
-  app.post('/handover', express.json({ limit: '1mb' }), async (req, res) => {
+  const throttle: RequestHandler = (req, res, next) => {
+    const retryAfter = limiter.take(req.ip ?? 'unknown');
+    if (!retryAfter) return next();
+    log('warn', 'request_rejected', { reason: 'rate_limited', retryAfter });
+    res.setHeader('Retry-After', String(retryAfter));
+    res.status(429).json({ error: 'rate_limited', retryAfter });
+  };
+
+  app.post('/handover', throttle, express.json({ limit: '1mb' }), async (req, res) => {
     const started = Date.now();
     const requestId = randomUUID();
     const parsed = requestSchema.safeParse(req.body);
