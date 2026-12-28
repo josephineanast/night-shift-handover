@@ -25,6 +25,22 @@ test('rate limit returns 429 and resets after the window', async () => {
   assert.equal(rl.take('a'), 0);
 });
 
+test('rate limit keys on the Cloudflare client IP only behind Render', async () => {
+  const send = (base: string, ip: string) => fetch(`${base}/handover`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': ip }, body: '{}',
+  }).then((r) => r.status);
+  const rateLimit = { max: 1, windowMs: 60_000 };
+  await withServer(ok, async (_p, base) => {
+    assert.equal(await send(base, '1.1.1.1'), 400);
+    assert.equal(await send(base, '2.2.2.2'), 400);
+    assert.equal(await send(base, '1.1.1.1'), 429);
+  }, { rateLimit, behindRender: true });
+  await withServer(ok, async (_p, base) => {
+    assert.equal(await send(base, '1.1.1.1'), 400);
+    assert.equal(await send(base, '2.2.2.2'), 429);
+  }, { rateLimit, behindRender: false });
+});
+
 test('daily cap stops model calls, including retries', async () => {
   let calls = 0;
   const analyze = anthropicAnalyzer({

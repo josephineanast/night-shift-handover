@@ -18,13 +18,15 @@ const root = (p: string) => fileURLToPath(new URL(`../${p}`, import.meta.url));
 
 export interface AppOptions {
   rateLimit?: { max: number; windowMs: number };
+  behindRender?: boolean;
 }
 
 export function createApp(generate: Generator, opts: AppOptions = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
   const limit = opts.rateLimit ?? { max: envInt('RATE_LIMIT_PER_MINUTE', 10), windowMs: 60_000 };
+  // Render's public traffic arrives through Cloudflare, which sets CF-Connecting-IP.
+  const behindRender = opts.behindRender ?? !!process.env.RENDER;
   const limiter = new RateLimiter(limit.max, limit.windowMs);
   app.use((_req, res, next) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'");
@@ -45,7 +47,8 @@ export function createApp(generate: Generator, opts: AppOptions = {}) {
   });
 
   const throttle: RequestHandler = (req, res, next) => {
-    const retryAfter = limiter.take(req.ip ?? 'unknown');
+    const ip = (behindRender && req.get('cf-connecting-ip')) || req.socket.remoteAddress || 'unknown';
+    const retryAfter = limiter.take(ip);
     if (!retryAfter) return next();
     log('warn', 'request_rejected', { reason: 'rate_limited', retryAfter });
     res.setHeader('Retry-After', String(retryAfter));
