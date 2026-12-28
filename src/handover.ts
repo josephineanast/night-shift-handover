@@ -113,7 +113,21 @@ export function dateNotes(seg: Segment, tz: string): { notes: string[]; ambiguou
     const target = WEEKDAYS.indexOf(wd[1]!.toLowerCase());
     const base = new Date(`${written}T00:00:00Z`).getUTCDay();
     const ahead = (target - base + 7) % 7;
-    notes.push(`"${wd[0]}" was written during the shift ending ${seg.shift} (next occurrence ${addDays(written, ahead)}).`);
+    const back = (base - target + 7) % 7;
+    const before = seg.text.slice(Math.max(0, wd.index - 20), wd.index).toLowerCase();
+    const after = seg.text.slice(wd.index + wd[0].length, wd.index + wd[0].length + 12).toLowerCase();
+    const past = /\b(from|since|during|last|previous)\s*$/.test(before) || /^['’]s\s+(shift|night)/.test(after);
+    const future = /\b(next|until|till|scheduled( for)?|booked( for)?|due|coming)\s*$/.test(before);
+    const anchor = `"${wd[0]}" was written during the shift ending ${seg.shift}`;
+    if (ahead === 0) {
+      ambiguous = true;
+      notes.push(`${anchor}; it may mean ${written} or another week.`);
+    } else if (past && !future) notes.push(`${anchor}; likely refers to ${addDays(written, -back)}.`);
+    else if (future && !past) notes.push(`${anchor}; likely refers to ${addDays(written, ahead)}.`);
+    else {
+      ambiguous = true;
+      notes.push(`${anchor}; it may mean ${addDays(written, -back)} or ${addDays(written, ahead)}.`);
+    }
   }
   return { notes, ambiguous };
 }
@@ -177,12 +191,27 @@ function priorityOf(open: boolean, signals: Set<Signal>, flags: string[], inject
   return 'pending';
 }
 
-function composeText(thread: Entry[], room: string | null, guest: string | null): string {
-  const label = [room ? `Room ${room}` : null, guest].filter(Boolean).join(' · ');
-  const first = thread[0]!.seg.text.trim();
+function composeText(thread: Entry[], roomLabel: string | null, guest: string | null): string {
+  const label = [roomLabel, guest].filter(Boolean).join(' · ');
   const last = thread[thread.length - 1]!.seg.text.trim();
-  const body = thread.length > 1 ? `${last}\nOriginally: ${first}` : last;
+  const history = thread.slice(0, -1).map((e, i) => {
+    const when = e.seg.shift ? ` (shift ending ${e.seg.shift})` : '';
+    return `${i === 0 ? 'Originally' : 'Then'}${when}: ${e.seg.text.trim()}`;
+  });
+  const body = [last, ...history].join('\n');
   return label ? `${label}: ${body}` : body;
+}
+
+/** Rooms a thread covers when it spans more than one. */
+function spannedRooms(thread: Entry[]): string[] {
+  const primaries = new Set(thread.map((e) => primaryRoom(e.seg)).filter((r): r is string => !!r));
+  const last = thread[thread.length - 1]!.seg;
+  const lastRooms = roomsIn(last);
+  const shared = new Set<string>(primaries);
+  for (const e of thread.slice(0, -1)) for (const r of roomsIn(e.seg)) if (lastRooms.has(r)) shared.add(r);
+  if (primaries.size > 1) return [...shared].sort();
+  if (!primaryRoom(last) && shared.size > 1 && primaries.size > 0) return [...shared].sort();
+  return [];
 }
 
 const P_ORDER: Record<Priority, number> = { act: 0, pending: 1, fyi: 2 };
@@ -279,14 +308,16 @@ export function reconcile(req: HandoverRequest, segments: Segment[], analysis: R
     let priority = priorityOf(open, signals, flagList, last.injection);
     if (!open && state === 'resolved_earlier') priority = 'fyi';
 
-    const room = thread.map((e) => e.seg.room).find(Boolean) ?? (thread.map((e) => primaryRoom(e.seg)).find(Boolean) ?? null);
-    const guest = thread.map((e) => e.seg.guest).find(Boolean) ?? null;
+    const spanned = thread.length > 1 ? spannedRooms(thread) : [];
+    const room = spanned.length ? null : thread.map((e) => e.seg.room).find(Boolean) ?? (thread.map((e) => primaryRoom(e.seg)).find(Boolean) ?? null);
+    const guest = spanned.length ? null : thread.map((e) => e.seg.guest).find(Boolean) ?? null;
+    const roomLabel = spanned.length ? `Rooms ${spanned.join(', ')}` : room ? `Room ${room}` : null;
     const refs = thread.map((e) => e.seg.id);
     const related = [...new Set(thread.flatMap((e) => [...e.related]))].filter((r) => !ids.has(r));
     for (const e of thread) addSource(e.seg);
     for (const r of related) addSource(entries.get(r)!.seg);
 
-    items.push({ text: composeText(thread, room, guest), priority, state, refs, flags: flagList, related, room, guest, at: last.seg.at });
+    items.push({ text: composeText(thread, roomLabel, guest), priority, state, refs, flags: flagList, related, room, guest, at: last.seg.at });
     log('info', 'item_built', { ...ctx, refs, state, priority, signals: [...signals], flags: flagList.length });
   }
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeGenerator } from '../src/handover.js';
+import { dateNotes, makeGenerator } from '../src/handover.js';
 import { anthropicAnalyzer, type Analysis, type Analyzer, type EntryAnalysis, type Link } from '../src/model.js';
 import type { Handover, HandoverRequest, HotelEvent } from '../src/schema.js';
 import { buildSegments, headingMorning, type Segment } from '../src/segments.js';
@@ -197,6 +197,31 @@ test('unseen data: new type, contradiction, injection, room-only link', async ()
   assert.ok(inj.flags.some((f) => f.includes('instructions')));
   assert.equal(find(h, 'log_001')!.priority, 'act');
   assert.equal(find(h, 'log_001')!.state, 'new_tonight');
+});
+
+test('weekday notes follow the direction of the reference', () => {
+  const note = (description: string) => dateNotes(buildSegments({ ...unseen(), proseText: '', events: [ev('w', '2027-01-08T23:30:00+01:00', { description })] }).segments[0]!, '+01:00');
+  // 2027-01-08 is a Friday.
+  assert.match(note('Issue from Wednesday.').notes[0]!, /refers to 2027-01-06/);
+  assert.match(note('Repair scheduled Monday.').notes[0]!, /refers to 2027-01-11/);
+  const unclear = note('See Tuesday.');
+  assert.ok(unclear.ambiguous);
+  assert.match(unclear.notes[0]!, /2027-01-05 or 2027-01-12/);
+});
+
+test('multi-room threads are labelled with all rooms and show full history', async () => {
+  const req = { ...unseen(), proseText: '', events: [
+    ev('m1', '2027-01-08T01:00:00+01:00', { type: 'compliance', room: '401', guest: 'Ana Ruiz', description: 'Fire inspection form missing for 401.' }),
+    ev('m2', '2027-01-09T01:00:00+01:00', { type: 'compliance', room: '402', description: 'Fire inspection form missing for 402.' }),
+    ev('m3', '2027-01-10T01:00:00+01:00', { type: 'compliance', description: 'Backlog of fire inspection forms for rooms 401, 402.' }),
+  ] };
+  const spec = { topic: 'compliance' as const };
+  const h = await run(req, fake({ m1: spec, m2: spec, m3: spec }, [link('m1', 'm3'), link('m2', 'm3')]));
+  const item = find(h, 'm3')!;
+  assert.ok(item.text.startsWith('Rooms 401, 402: Backlog'));
+  assert.equal(item.guest, null);
+  assert.ok(item.text.indexOf('Originally') < item.text.indexOf('Then'));
+  for (const e of req.events) assert.ok(item.text.includes(e.description));
 });
 
 test('low-confidence links stay separate', async () => {
