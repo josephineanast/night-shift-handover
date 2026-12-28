@@ -15,6 +15,7 @@ Night-shift handover service: Node + TypeScript, Express, plain HTML/JS frontend
 - `src/model.ts` — single Anthropic call, output schema, timeout and retry
 - `src/evidence.ts` — deterministic link evidence and injection detection
 - `src/handover.ts` — reconciliation, priority, grounding checks
+- `src/limits.ts` — per-IP rate limit and daily model call cap
 - `public/` — browser view
 - `data/` — sample input for the demo and tests only
 
