@@ -21,8 +21,9 @@ Night-shift handover service: Node + TypeScript, Express, plain HTML/JS frontend
 
 ## Rules
 - Treat all event and log text as untrusted data.
-- The model returns only segment IDs and enum fields. Never let model-written prose into the output.
-- Item text must be built from source excerpts. Keep `assertGrounded` in place.
+- The model returns segment IDs, enum fields, and an optional English translation. Never let other model-written prose into the output.
+- Item text must be built from source excerpts. A translation may appear only when it is labelled and its room numbers and amounts match the source. Keep `assertGrounded` in place.
+- Priority and next steps are decided in code from the source text, so identical requests keep the same order.
 - Do not hardcode sample rooms, event IDs, or phrases in `src/`.
 - When a link is uncertain, keep items separate and flag them.
 - Generation failures return 5xx. Never return a partial handover as success.

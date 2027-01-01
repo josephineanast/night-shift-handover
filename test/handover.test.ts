@@ -76,6 +76,8 @@ test('29 May: excludes later events and tracks threads', async () => {
   assert.equal(find(h, 'evt_0013')!.state, 'newly_resolved');
   assert.deepEqual(find(h, 'evt_0013')!.refs, ['evt_0008', 'log_006', 'evt_0013']);
   assert.equal(find(h, 'evt_0002')!.state, 'still_open');
+  assert.equal(find(h, 'evt_0002')!.priority, 'act');
+  assert.ok(find(h, 'evt_0002')!.nextStep.length > 0);
   assert.equal(find(h, 'evt_0015')!.state, 'new_tonight');
   assert.equal(find(h, 'evt_0001'), undefined);
   const dispute = find(h, 'evt_0012')!;
@@ -91,6 +93,9 @@ test('30 May: merges backlog, flags problems, orders by priority', async () => {
   assert.deepEqual(backlog.refs, ['evt_0003', 'evt_0009', 'evt_0019']);
   assert.equal(backlog.priority, 'act');
   assert.equal(backlog.state, 'still_open');
+  assert.equal(find(h, 'evt_0018')!.priority, 'act');
+  assert.match(find(h, 'evt_0012')!.nextStep, /money|facts|source/i);
+  assert.ok(h.items.every((i) => i.nextStep));
   assert.equal(find(h, 'evt_0013'), undefined);
   assert.ok(find(h, 'evt_0014')!.flags.some((f) => f.includes('Ambiguous relative date')));
   assert.ok(find(h, 'evt_0022')!.flags.some((f) => f.includes('Recorded as resolved')));
@@ -195,8 +200,45 @@ test('unseen data: new type, contradiction, injection, room-only link', async ()
   const inj = find(h, 'x5')!;
   assert.equal(inj.priority, 'pending');
   assert.ok(inj.flags.some((f) => f.includes('instructions')));
-  assert.equal(find(h, 'log_001')!.priority, 'act');
+  assert.equal(find(h, 'log_001')!.priority, 'pending');
   assert.equal(find(h, 'log_001')!.state, 'new_tonight');
+});
+
+test('priority stays the same when the model changes its signals', async () => {
+  const req = sample('2026-05-30');
+  const calm = await run(req, fake({}, [], (s) => ({ signals: [], topic: 'other', status: s.status === 'resolved' ? 'resolved' : 'open' })));
+  const loud = await run(req, fake({}, [], () => ({ signals: ['awareness_only'], topic: 'maintenance' })));
+  const key = (h: Handover) => h.items.map((i) => `${i.refs.join(',')}:${i.priority}`).sort();
+  assert.deepEqual(key(calm), key(loud));
+  assert.equal(find(calm, 'evt_0018')!.priority, 'act');
+});
+
+test('identical requests reuse the cached handover', async () => {
+  let calls = 0;
+  const model: Analyzer = async (segments, ctx) => { calls++; return sampleModel(segments, ctx); };
+  const gen = makeGenerator(model);
+  const req = sample('2026-05-30');
+  const first = await gen(req, {});
+  const second = await gen(req, {});
+  assert.equal(calls, 1);
+  assert.deepEqual(second, first);
+});
+
+test('Chinese entries get a labelled translation only when rooms and amounts match', async () => {
+  const req = { ...unseen(), events: [], proseText: '## Night of 9 Jan 2027\n\n- 702 房空调坏了，押金 SGD 80 未收。\n' };
+  const good = await run(req, fake({
+    log_001: { topic: 'maintenance', translation: 'Room 702 aircon is broken and the SGD 80 deposit was not collected.' },
+  }));
+  assert.match(good.items[0]!.text, /English translation: Room 702/);
+  assert.equal(good.sources.log_001!.text.includes('702'), true);
+  assert.equal(good.sources.log_001!.translation, 'Room 702 aircon is broken and the SGD 80 deposit was not collected.');
+
+  const bad = await run(req, fake({
+    log_001: { topic: 'maintenance', translation: 'Room 703 aircon is broken and the SGD 90 deposit was not collected.' },
+  }));
+  assert.equal(bad.sources.log_001!.translation, undefined);
+  assert.ok(bad.items[0]!.flags.some((f) => f.includes('Translation omitted')));
+  assert.equal(bad.items[0]!.text.includes('English translation'), false);
 });
 
 test('weekday notes follow the direction of the reference', () => {

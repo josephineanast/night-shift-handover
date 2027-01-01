@@ -38,6 +38,7 @@ export type State = 'still_open' | 'newly_resolved' | 'new_tonight' | 'resolved_
 
 export interface HandoverItem {
   text: string;
+  nextStep: string;
   priority: Priority;
   state: State;
   refs: string[];
@@ -49,6 +50,7 @@ export interface HandoverItem {
 
 export interface Source {
   text: string;
+  translation?: string;
   kind: 'event' | 'log';
   timestamp: string | null;
   shift: string | null;

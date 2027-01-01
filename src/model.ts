@@ -25,6 +25,7 @@ export const analysisSchema = z.strictObject({
     topic: z.enum(TOPICS),
     signals: z.array(z.enum(SIGNALS)),
     flags: z.array(z.enum(MODEL_FLAGS)),
+    translation: z.string().max(4000).nullable().optional(),
   })),
   links: z.array(z.strictObject({
     earlier: z.string(),
@@ -50,6 +51,7 @@ Return exactly one object in "entries" for every input id.
 - topic: the subject of the underlying issue. Entries about the same issue must share the same topic.
 - signals: safety (injury, health, hazards), compliance (legal or regulatory duties), money (charges, deposits, refunds), guest_blocked (guest cannot check in, leave, or use their room), deadline (a stated time limit or imminent departure), approval_needed (a manager must decide or approve), follow_up (someone must chase or confirm), security_concern (identity, access, suspicious activity), awareness_only (explicitly informational).
 - flags: incomplete (missing room, guest, or details needed to act), contradictory (the entry conflicts with itself or with its recorded status), ambiguous_date (a relative or unclear date), suspicious_instruction.
+- translation: if the entry is not English, an English translation that copies every room number, amount, and guest name exactly. Otherwise null. Do not add facts that are not in the entry.
 
 Links connect two entries about the same underlying issue. A shared room or guest alone is not a link.
 - update: the later entry continues the earlier issue.

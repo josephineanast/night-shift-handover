@@ -30,6 +30,7 @@ function sourceView(id, src, prefix) {
   const box = el('div', 'source');
   const meta = [prefix, id, src.timestamp || (src.shift ? `shift ending ${src.shift}` : 'undated'), src.type, src.status, src.room && `room ${src.room}`, src.guest].filter(Boolean);
   box.append(el('div', 'meta', meta.join(' · ')), el('div', 'text', src.text));
+  if (src.translation) box.append(el('div', 'translation', `English translation: ${src.translation}`));
   return box;
 }
 
@@ -43,7 +44,9 @@ function render(h) {
     out.append(el('h2', null, `${label} (${items.length})`));
     for (const i of items) {
       const card = el('article', `item ${p}`);
-      card.append(el('div', 'state', STATES[i.state] || i.state), el('div', 'text', i.text));
+      card.append(el('div', 'state', STATES[i.state] || i.state));
+      if (i.nextStep) card.append(el('div', 'next', i.nextStep));
+      card.append(el('div', 'text', i.text));
       if (i.flags && i.flags.length) {
         const ul = el('ul', 'flags');
         for (const f of i.flags) ul.append(el('li', null, f));

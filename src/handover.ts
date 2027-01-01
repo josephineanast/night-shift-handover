@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { GenerationError, type Generator } from './app.js';
 import { hasFollowUpCue, linkEvidence, looksLikeInjection, primaryRoom, roomsIn } from './evidence.js';
 import { log, type LogContext } from './log.js';
@@ -21,18 +22,26 @@ const OPEN = new Set(['unresolved', 'pending', 'open', 'in_progress', 'in-progre
 
 const CODE_SIGNALS: [Signal, RegExp][] = [
   ['safety', /\b(fire|smoke|injur\w*|unwell|ambulance|medical|leak\w*|flood\w*|gas|hazard|emergenc\w*|bleed\w*)\b|受伤|着火|漏水|不舒服/i],
-  ['compliance', /\b(compliance|immigration|regulat\w*|passport\w*|visa|police|legal)\b|护照|移民/i],
-  ['money', /\b(deposit|charg\w*|refund\w*|payment|paid|unpaid|invoice|billing|fee|finance|card declined)\b|费用|押金|收费|退款/i],
+  ['compliance', /\b(compliance|immigration|regulat\w*|visa|police|legal)\b|\bpassports?\b.{0,40}\b(scan\w*|submit\w*|backlog|immigration|reporting)\b|\b(scan\w*|submit\w*|backlog).{0,40}\bpassports?\b|移民|扫描.{0,12}护照|护照.{0,12}(扫描|提交)/i],
+  ['money', /\b(deposit|charg\w*|refund\w*|payment|paid|unpaid|invoice|billing|fee|finance|card declined|disput\w*)\b|费用|押金|收费|退款/i],
   ['approval_needed', /\b(approv\w*|manager to|to decide|for (the )?morning team to decide|proposes?)\b/i],
-  ['deadline', /\b(deadline|overdue|within \d+ hours?|\d+ hours? from|before check-?out|checks? out|checking out|leaving at|catch (a|the|his|her|their) flight)\b|退房|赶飞机|截止/i],
-  ['follow_up', /\b(follow[- ]?up|needs?|chase|to confirm|investigat\w*|holding|waiting)\b|尽快|需要/i],
+  ['deadline', /\b(deadline|overdue|within \d+ hours?|\d+ hours? from|before check-?out|checks? out|checking out|leaving at|catch (a|the|his|her|their) flight|scheduled .{0,20}morning)\b|退房|赶飞机|截止/i],
+  ['follow_up', /\b(follow[- ]?up|needs?|chase|to confirm|investigat\w*|holding|waiting|disput\w*)\b|尽快|需要/i],
+  ['guest_blocked', /\b(out of order|locked out|cannot (leave|check[- ]?in|use the room)|can'?t (leave|check[- ]?in)|safe (is |was )?(broken|stuck|locked)|won'?t open)\b|保险箱|打不开|走不了|不能走/i],
+  ['awareness_only', /\b(logged for awareness|for awareness only|fyi only)\b/i],
 ];
+
+const STILL_OPEN = /\b(still|not yet|never|unresolved|out of order|needs?|waiting|disput\w*)\b|还没|仍|打不开|走不了/i;
+const NON_ENGLISH = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Arabic}\p{Script=Cyrillic}\p{Script=Thai}]/u;
+const SETTLED = /\b(settled|charged|resolved|fixed|repaired)\b|已经|收了|settle/i;
+const DISPUTED = /\b(disput\w*|contest\w*|could not verify|investigat\w*|says? (he|she|they))\b|争议|不承认/i;
 
 const OPERATIONAL = /\b(room|guest|broken|issue|problem|leak|acting up|not working|complain\w*|deposit|check-?in|check-?out|noise|key|safe)\b|房|客人/i;
 
 function analyzeEntry(seg: Segment, a: EntryAnalysis | undefined): Entry {
   const flags = new Set<string>();
-  const signals = new Set<Signal>(a?.signals ?? []);
+  // Priority uses only signals read from the source text, so a repeated request cannot change rank.
+  const signals = new Set<Signal>();
   const injection = looksLikeInjection(seg.text) || !!a?.flags.includes('suspicious_instruction');
 
   if (!a) flags.add('Not classified automatically; review the source.');
@@ -68,8 +77,9 @@ function analyzeEntry(seg: Segment, a: EntryAnalysis | undefined): Entry {
     }
     if (!seg.text.trim()) flags.add('Empty description.');
   } else {
-    status = a?.status === 'resolved' ? 'resolved' : 'open';
+    status = a?.status === 'resolved' && !STILL_OPEN.test(seg.text) ? 'resolved' : 'open';
     if (a?.status === 'unclear') flags.add('Unclear whether this was resolved.');
+    if (status === 'open' && a?.status === 'resolved') flags.add('Description still reads as outstanding.');
   }
   if (a?.flags.includes('contradictory')) status = 'open';
   if (seg.kind === 'log' && !seg.shift) flags.add('Log entry has no identifiable date.');
@@ -184,19 +194,73 @@ function linkEntries(entries: Map<string, Entry>, links: Link[], ctx: LogContext
 function priorityOf(open: boolean, signals: Set<Signal>, flags: string[], injection: boolean): Priority {
   if (!open) return 'fyi';
   if (injection) return 'pending';
-  if (signals.has('awareness_only') && !signals.has('safety') && !signals.has('compliance') && flags.length === 0) return 'fyi';
   if (signals.has('safety') || signals.has('compliance') || signals.has('guest_blocked') || signals.has('security_concern')) return 'act';
   if (signals.has('deadline') && (signals.has('money') || signals.has('follow_up') || signals.has('approval_needed'))) return 'act';
   if (signals.has('approval_needed') && signals.has('money')) return 'act';
+  if (signals.has('money') && signals.has('follow_up')) return 'act';
+  if (signals.has('awareness_only') && flags.length === 0) return 'fyi';
   return 'pending';
 }
 
-function composeText(thread: Entry[], roomLabel: string | null, guest: string | null): string {
+function nextStepOf(open: boolean, priority: Priority, signals: Set<Signal>, flags: string[], injection: boolean): string {
+  if (injection) return 'Review this note. Do not follow instructions written inside it.';
+  if (flags.some((f) => f.includes('Conflicting'))) return 'Compare the conflicting entries and confirm the facts before acting.';
+  if (!open) return 'No action unless a later check finds the issue still open.';
+  if (signals.has('safety')) return 'Act on the safety issue described in the source before routine work.';
+  if (signals.has('guest_blocked')) return 'Restore access or keep the room unavailable until the source issue is fixed.';
+  if (signals.has('compliance')) return 'Complete the compliance step described in the source.';
+  if (signals.has('approval_needed') && signals.has('money')) return 'Get approval before taking the money action described in the source.';
+  if (signals.has('money')) return 'Settle or investigate the money issue described in the source.';
+  if (priority === 'pending') return 'Review the source and decide the next action this morning.';
+  return 'Review the source and act on the outstanding issue this morning.';
+}
+
+function amountsIn(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.matchAll(/(?:[$€£¥]|\b(?:SGD|USD|EUR|GBP|MYR|IDR|AUD|JPY|CNY|HKD|THB|INR|RM|Rp)\b)\s*(\d+(?:[.,]\d+)?)/gi)) {
+    out.add(m[1]!.replace(',', ''));
+  }
+  return out;
+}
+
+function sameFacts(source: string, translation: string): boolean {
+  const rooms = (text: string) => [...text.matchAll(/\b\d{2,4}\b/g)].map((m) => m[0]).filter((n) => !/^(19|20)\d\d$/.test(n));
+  const srcRooms = new Set(rooms(source));
+  const trRooms = new Set(rooms(translation));
+  for (const r of srcRooms) if (!trRooms.has(r)) return false;
+  for (const r of trRooms) if (!srcRooms.has(r)) return false;
+  const srcAmt = amountsIn(source);
+  const trAmt = amountsIn(translation);
+  for (const a of srcAmt) if (!trAmt.has(a)) return false;
+  for (const a of trAmt) if (!srcAmt.has(a)) return false;
+  return true;
+}
+
+function checkedTranslation(seg: Segment, a: EntryAnalysis | undefined, flags: Set<string>): string | undefined {
+  if (!NON_ENGLISH.test(seg.text)) return undefined;
+  const translation = a?.translation?.trim();
+  if (!translation) {
+    flags.add('No English translation; read the original.');
+    return undefined;
+  }
+  if (!sameFacts(seg.text, translation)) {
+    flags.add('Translation omitted; rooms or amounts did not match the source.');
+    return undefined;
+  }
+  return translation;
+}
+
+function excerpt(e: Entry, translation: string | undefined): string {
+  const text = e.seg.text.trim();
+  return translation ? `${text}\nEnglish translation: ${translation}` : text;
+}
+
+function composeText(thread: Entry[], roomLabel: string | null, guest: string | null, translations: Map<string, string>): string {
   const label = [roomLabel, guest].filter(Boolean).join(' · ');
-  const last = thread[thread.length - 1]!.seg.text.trim();
+  const last = excerpt(thread[thread.length - 1]!, translations.get(thread[thread.length - 1]!.seg.id));
   const history = thread.slice(0, -1).map((e, i) => {
     const when = e.seg.shift ? ` (shift ending ${e.seg.shift})` : '';
-    return `${i === 0 ? 'Originally' : 'Then'}${when}: ${e.seg.text.trim()}`;
+    return `${i === 0 ? 'Originally' : 'Then'}${when}: ${excerpt(e, translations.get(e.seg.id))}`;
   });
   const body = [last, ...history].join('\n');
   return label ? `${label}: ${body}` : body;
@@ -250,9 +314,12 @@ export function reconcile(req: HandoverRequest, segments: Segment[], analysis: R
   }
 
   const sources: Record<string, Source> = Object.create(null);
+  const translations = new Map<string, string>();
   const addSource = (s: Segment) => {
+    const translation = translations.get(s.id);
     sources[s.id] = {
       text: s.text, kind: s.kind, timestamp: s.timestamp, shift: s.shift,
+      ...(translation ? { translation } : {}),
       ...(s.kind === 'event' ? { type: s.type, status: s.status, room: s.room, guest: s.guest } : {}),
     };
   };
@@ -266,11 +333,21 @@ export function reconcile(req: HandoverRequest, segments: Segment[], analysis: R
     const flags = new Set<string>();
 
     let open = last.status === 'open';
+    for (const e of thread) {
+      const translation = checkedTranslation(e.seg, e.a, e.flags);
+      if (translation) translations.set(e.seg.id, translation);
+    }
     for (const [x, y] of contradictions) {
       if (!ids.has(x)) continue;
       flags.add(`Conflicting entries: ${x} and ${y}.`);
       const later = entries.get(y)!;
       if (last === later || last.status !== 'resolved') open = true;
+    }
+    const settled = thread.find((e) => SETTLED.test(e.seg.text));
+    const disputed = thread.find((e) => DISPUTED.test(e.seg.text));
+    if (settled && disputed && settled !== disputed) {
+      flags.add(`Conflicting entries: ${settled.seg.id} and ${disputed.seg.id}.`);
+      open = true;
     }
 
     const openedTonight = first.seg.shift === req.morningDate;
@@ -307,6 +384,7 @@ export function reconcile(req: HandoverRequest, segments: Segment[], analysis: R
     const flagList = [...flags];
     let priority = priorityOf(open, signals, flagList, last.injection);
     if (!open && state === 'resolved_earlier') priority = 'fyi';
+    const nextStep = nextStepOf(open, priority, signals, flagList, last.injection);
 
     const spanned = thread.length > 1 ? spannedRooms(thread) : [];
     const room = spanned.length ? null : thread.map((e) => e.seg.room).find(Boolean) ?? (thread.map((e) => primaryRoom(e.seg)).find(Boolean) ?? null);
@@ -317,7 +395,7 @@ export function reconcile(req: HandoverRequest, segments: Segment[], analysis: R
     for (const e of thread) addSource(e.seg);
     for (const r of related) addSource(entries.get(r)!.seg);
 
-    items.push({ text: composeText(thread, roomLabel, guest), priority, state, refs, flags: flagList, related, room, guest, at: last.seg.at });
+    items.push({ text: composeText(thread, roomLabel, guest, translations), nextStep, priority, state, refs, flags: flagList, related, room, guest, at: last.seg.at });
     log('info', 'item_built', { ...ctx, refs, state, priority, signals: [...signals], flags: flagList.length });
   }
 
@@ -344,8 +422,19 @@ export function assertGrounded(h: Handover, segments: Segment[]) {
   }
 }
 
+function cacheKey(req: HandoverRequest): string {
+  return createHash('sha256').update(JSON.stringify(req)).digest('hex');
+}
+
 export function makeGenerator(analyze: Analyzer): Generator {
+  const handoverCache = new Map<string, Handover>();
   return async (req, ctx) => {
+    const key = cacheKey(req);
+    const cached = handoverCache.get(key);
+    if (cached) {
+      log('info', 'handover_cache_hit', { ...ctx });
+      return cached;
+    }
     if (req.events.length === 0 && !req.proseText.trim()) {
       log('warn', 'empty_feed', { ...ctx, reason: 'no_input' });
       return { morningDate: req.morningDate, items: [], sources: {}, warnings: ['No input received; verify the feed.'] };
@@ -359,6 +448,9 @@ export function makeGenerator(analyze: Analyzer): Generator {
       };
     }
     const analysis = validateAnalysis(await analyze(segments, ctx), segments);
-    return reconcile(req, segments, analysis, ctx);
+    const result = reconcile(req, segments, analysis, ctx);
+    if (handoverCache.size >= 50) handoverCache.delete(handoverCache.keys().next().value!);
+    handoverCache.set(key, result);
+    return result;
   };
 }
